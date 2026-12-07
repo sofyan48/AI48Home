@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPIHome/internal/home"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/registry"
 )
 
@@ -110,7 +111,12 @@ func (h *Handler) getModels(c *gin.Context, includeBillingModels bool) {
 	case "available", "active", "current":
 		if includeBillingModels {
 			h.runtime.PruneCopilotModels()
-			c.JSON(http.StatusOK, gin.H{"scope": "available", "models": h.availableBillingModelDefinitions()})
+			routes, _, errRoutes := h.runtime.LocalExecutorRoutes(c.Request.Context(), "")
+			if errRoutes != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "ACP model catalog unavailable"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"scope": "available", "models": h.availableBillingModelDefinitions(routes)})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -160,7 +166,11 @@ func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {
 
 	normalizedChannel := strings.ToLower(channel)
 	models := registry.GetStaticModelDefinitionsByChannel(normalizedChannel)
-	if models == nil {
+	var candidates []*registry.ModelInfo
+	if normalizedChannel == "antigravity" {
+		candidates = registry.GetGlobalRegistry().GetModelCandidatesByProvider("antigravity")
+	}
+	if models == nil && len(candidates) == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown channel", "channel": channel})
 		return
 	}
@@ -169,11 +179,50 @@ func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {
 			model.ID = catalogRouteModelID(normalizedChannel, model.ID)
 		}
 	}
+	if len(candidates) > 0 {
+		models = mergeModelDefinitionCandidates("antigravity", models, candidates)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"channel": normalizedChannel,
 		"models":  models,
 	})
+}
+
+func mergeModelDefinitionCandidates(provider string, base, candidates []*registry.ModelInfo) []*registry.ModelInfo {
+	if len(candidates) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base)+len(candidates))
+	for _, model := range base {
+		if model == nil {
+			continue
+		}
+		if key := strings.ToLower(strings.TrimSpace(model.ID)); key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	merged := append([]*registry.ModelInfo(nil), base...)
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		id := strings.TrimSpace(candidate.ID)
+		if id == "" {
+			continue
+		}
+		key := strings.ToLower(id)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		candidate.ID = id
+		if len(candidate.Providers) == 0 && provider != "" {
+			candidate.Providers = []string{provider}
+		}
+		merged = append(merged, candidate)
+	}
+	return merged
 }
 
 func catalogRouteModelID(channel, id string) string {
@@ -197,6 +246,7 @@ type billingModelTarget struct {
 type billingModelDefinition struct {
 	*registry.ModelInfo
 	BillingModels []billingModelTarget `json:"billing_models"`
+	RouteSource   string               `json:"route_source,omitempty"`
 }
 
 func staticModelResponse(channel string, models []*registry.ModelInfo, includeBillingModels bool) any {
@@ -262,7 +312,7 @@ func (h *Handler) availableBillingRoutes(models []*registry.ModelInfo) iter.Seq[
 	}
 }
 
-func (h *Handler) availableBillingModelDefinitions() []billingModelDefinition {
+func (h *Handler) availableBillingModelDefinitions(routes map[string]home.LocalExecutorRoute) []billingModelDefinition {
 	models := registry.GetGlobalRegistry().GetAvailableModelDefinitions()
 	targets := make(map[string]map[billingModelTarget]struct{}, len(models))
 	for route := range h.availableBillingRoutes(models) {
@@ -283,7 +333,15 @@ func (h *Handler) availableBillingModelDefinitions() []billingModelDefinition {
 			}
 			return items[i].Model < items[j].Model
 		})
-		out = append(out, billingModelDefinition{ModelInfo: model, BillingModels: items})
+		out = append(out, billingModelDefinition{ModelInfo: model, BillingModels: items, RouteSource: "credential"})
 	}
+	for _, route := range routes {
+		out = append(out, billingModelDefinition{
+			ModelInfo:     &route.Model,
+			BillingModels: []billingModelTarget{{Provider: route.Plugin, Model: route.Model.SourceModelID}},
+			RouteSource:   "acp",
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
