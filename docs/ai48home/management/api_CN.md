@@ -3057,6 +3057,7 @@ Home 管理的 CPA 使用数据库支持的 observation 配置。`credentials.in
 | `capabilities.quota_snapshot_details` | boolean | 是否支持 `GET /quota/credentials/:credential_id`。 |
 | `capabilities.quota_recollect` | boolean | 是否支持 `POST /quota/collect` 按需额度采集。 |
 | `capabilities.codex_reset_credit_consume` | boolean | 是否支持 Codex OAuth reset credit 消费。 |
+| `capabilities.claude_reset_credit_consume` | boolean | 是否支持 Claude OAuth 限额重置（reset grant）消费。 |
 | `capabilities.usage_overview` | boolean | 是否支持 `GET /usage/overview`。 |
 | `capabilities.usage_records` | boolean | 是否支持 `GET /usage/records`。 |
 | `capabilities.usage_record_details` | boolean | 是否支持 `GET /usage/records/:id`。 |
@@ -3281,9 +3282,13 @@ usage 活动归属于通过 `auth_index` 解析出的当前 DB 凭证，因此�
 
 ### POST `/quota/credentials/:credential_id/reset-credits/consume`
 
-消耗一个实时可用、未过期的 Codex OAuth rate-limit reset credit。需要 Management 鉴权及 JSON `{ "idempotency_key": "stable-caller-generated-id" }`（非空，最长 256 字符）。只有确实需要再次消费时才使用新 key。Home 将该 key 作为 `redeem_request_id`，先通过实时 `GET /backend-api/wham/rate-limit-reset-credits` 选择最早过期的可用 credit，再向 `POST /backend-api/wham/rate-limit-reset-credits/consume` 发送选中的 `credit_id`。使用 OAuth bearer、可用时的 account ID、Codex 身份 Header，以及额度采集器的代理与超时配置；不会返回 Provider credit ID 或 token。
+按凭证 Provider 消耗一个 Codex 或 Claude OAuth 重置额度；其他 Provider 返回 `400 RESET_CREDIT_UNSUPPORTED_PROVIDER`。
+
+**Codex：** 消耗一个实时可用、未过期的 Codex OAuth rate-limit reset credit。需要 Management 鉴权及 JSON `{ "idempotency_key": "stable-caller-generated-id" }`（非空，最长 256 字符）。只有确实需要再次消费时才使用新 key。Home 将该 key 作为 `redeem_request_id`，先通过实时 `GET /backend-api/wham/rate-limit-reset-credits` 选择最早过期的可用 credit，再向 `POST /backend-api/wham/rate-limit-reset-credits/consume` 发送选中的 `credit_id`。使用 OAuth bearer、可用时的 account ID、Codex 身份 Header，以及额度采集器的代理与超时配置；不会返回 Provider credit ID 或 token。
 
 仅识别上游结果 `reset`、`alreadyRedeemed` 时返回 `200` `{ "outcome": "reset" }` 或 `{ "outcome": "alreadyRedeemed" }`。`409` 包括 `NO_CREDIT`、`NOTHING_TO_RESET`、`RESET_REQUEST_ALREADY_SUBMITTED`。key 一旦为 POST 预留，即使超时、进程重启或结果不明确，再次使用仍返回冲突；Home 不重试不确定的 POST。使用新 key 可能消耗另一个 credit。未知上游响应返回 `502 UNKNOWN_RESET_CREDIT_RESPONSE`；其他上游或网络错误按失败处理。仅支持 Codex OAuth credential（否则 `400 CODEX_OAUTH_REQUIRED`）。成功消费不会同步刷新持久化额度快照；必要时可调用 `POST /quota/collect`。
+
+**Claude：** 使用相同的请求体、幂等预留与成功结果，消耗一次 Claude Code 限额重置（Anthropic `cedar_ember` reset grant）。Home 先通过 `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` 读取实时 grant，经 `GET /api/oauth/profile`（`organization.uuid`）解析组织，然后仅发送一次 `POST /api/organizations/{org_uuid}/reset_rate_limits`，body 为 `{ "program": "cedar_ember", "grant_id": "...", "request_id": "..." }`；`request_id` 由凭证 ID 与 `idempotency_key` 确定性派生的 UUID。优先选择可用的 `next_grant_id`，否则选择最早结束、未暂停、已开始、`resets_left > 0` 且未标记 `usable_now=false` 的 grant。上游结果映射：`reset` → `200 reset`；`already_used` → `200 alreadyRedeemed`；`not_limited` → `409 NOTHING_TO_RESET`；`cooldown`（或未来的 `cooldown_until`）→ `409 RESET_COOLDOWN`；`ineligible`（或 `eligible=false`）→ `409 RESET_INELIGIBLE`；`unavailable` 或无可用 grant → `409 NO_CREDIT`。仅 Claude OAuth 凭证可用（`400 CLAUDE_OAUTH_REQUIRED`）；无法解析组织时返回 `502 CLAUDE_ORGANIZATION_UNAVAILABLE`。该接口为 Anthropic 未公开接口，可能随时变化。
 
 ### POST `/quota/collect`
 

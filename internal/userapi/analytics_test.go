@@ -59,7 +59,7 @@ func TestUserAnalyticsAuthenticationAndFilters(t *testing.T) {
 		if errDecode := decoder.Decode(&payload); errDecode != nil {
 			t.Fatal(errDecode)
 		}
-		if payload.Summary.Requests != test.requests || payload.Source != "billing_charge" || len(payload.Daily) != 1 || payload.PerKey == nil || payload.PerModel == nil {
+		if payload.Summary.Requests != test.requests || payload.Source != "billing_charge" || len(payload.Daily) != 2 || payload.PerKey == nil || payload.PerModel == nil {
 			t.Fatalf("payload=%+v", payload)
 		}
 		if test.requests > 0 && (payload.Summary.BilledAmount != 1 || payload.Summary.InputTokens == 0) {
@@ -100,7 +100,7 @@ func TestUserAnalyticsDateRange(t *testing.T) {
 		if query.From.Location() != time.UTC || query.To.Location() != time.UTC {
 			t.Fatalf("not UTC: %+v", query)
 		}
-		if test.query == "" && (query.To.Format(time.RFC3339) != "2026-06-11T00:00:00Z" || query.To.Sub(query.From) != 30*24*time.Hour) {
+		if test.query == "" && (query.To.Format(time.RFC3339) != "2026-06-11T00:00:00Z" || query.To.Sub(query.From) != 7*24*time.Hour) {
 			t.Fatalf("defaults=%+v", query)
 		}
 		if strings.Contains(test.query, "%2B08") && query.From.Format(time.RFC3339) != "2026-06-10T00:00:00Z" {

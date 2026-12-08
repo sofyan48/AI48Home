@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -163,7 +164,11 @@ func TestAntigravityDynamicModelFetchIntersectionAndPersistence(t *testing.T) {
 	resetAntigravityCapabilityCache()
 	t.Cleanup(resetAntigravityCapabilityCache)
 
-	const wantDefaultUA = "antigravity/hub/2.29.0 (aidev_client; os_type=darwin; arch=arm64; cl=1013060670)"
+	// The hub version follows the CPA SDK default, floored at the fallback version.
+	wantDefaultUA := defaultAntigravityModelUserAgent("")
+	if !strings.HasPrefix(wantDefaultUA, "antigravity/hub/") || compareAntigravitySemver(extractAntigravityVersion(wantDefaultUA), antigravityHubFallbackVersion) < 0 {
+		t.Fatalf("default User-Agent = %q, want antigravity/hub/ >= %s", wantDefaultUA, antigravityHubFallbackVersion)
+	}
 
 	var (
 		gotUA      string

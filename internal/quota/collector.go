@@ -71,6 +71,7 @@ type Options struct {
 	CodexResetCreditsURL     string
 	ClaudeUsageURL           string
 	ClaudeProfileURL         string
+	ClaudeResetRateLimitsURL string
 	DevinQuotaURL            string
 	KimiUsageURL             string
 	XAIBillingURL            string
@@ -129,6 +130,9 @@ func NewCollector(repo *cluster.Repository, options Options) *Collector {
 	}
 	if strings.TrimSpace(options.ClaudeProfileURL) == "" {
 		options.ClaudeProfileURL = claudeProfileURL
+	}
+	if strings.TrimSpace(options.ClaudeResetRateLimitsURL) == "" {
+		options.ClaudeResetRateLimitsURL = claudeResetRateLimitsURL
 	}
 	if strings.TrimSpace(options.DevinQuotaURL) == "" {
 		options.DevinQuotaURL = devinQuotaURL
