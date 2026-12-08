@@ -3,11 +3,11 @@ package home
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,7 +166,11 @@ func TestAntigravityDynamicModelFetchIntersectionAndPersistence(t *testing.T) {
 
 	// The hub version follows the CPA SDK default, floored at the fallback version.
 	wantDefaultUA := defaultAntigravityModelUserAgent("")
-	if !strings.HasPrefix(wantDefaultUA, "antigravity/hub/") || compareAntigravitySemver(extractAntigravityVersion(wantDefaultUA), antigravityHubFallbackVersion) < 0 {
+	var major, minor, patch, floorMajor, floorMinor, floorPatch int
+	parsed, errParse := fmt.Sscanf(wantDefaultUA, "antigravity/hub/%d.%d.%d", &major, &minor, &patch)
+	floorParsed, errFloor := fmt.Sscanf(antigravityHubFallbackVersion, "%d.%d.%d", &floorMajor, &floorMinor, &floorPatch)
+	belowFloor := major < floorMajor || major == floorMajor && (minor < floorMinor || minor == floorMinor && patch < floorPatch)
+	if errParse != nil || parsed != 3 || errFloor != nil || floorParsed != 3 || belowFloor {
 		t.Fatalf("default User-Agent = %q, want antigravity/hub/ >= %s", wantDefaultUA, antigravityHubFallbackVersion)
 	}
 
