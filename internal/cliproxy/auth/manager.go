@@ -198,8 +198,8 @@ func (m *Manager) SetRoundTripperProvider(p RoundTripperProvider) {
 	m.mu.Unlock()
 }
 
-// roundTripperFor returns a round tripper for.
-func (m *Manager) roundTripperFor(auth *Auth) http.RoundTripper {
+// AuthRoundTripper returns the transport configured for a credential.
+func (m *Manager) AuthRoundTripper(auth *Auth) http.RoundTripper {
 	m.mu.RLock()
 	p := m.rtProvider
 	m.mu.RUnlock()
@@ -585,6 +585,7 @@ func (m *Manager) persistWithStore(ctx context.Context, store Store, auth *Auth,
 			return false, nil
 		}
 		auth.StateVersion = stateVersion
+		auth.CredentialIdentityVersion = persisted.CredentialIdentityVersion
 		if !synchronizeCurrent {
 			return true, nil
 		}
@@ -592,6 +593,7 @@ func (m *Manager) persistWithStore(ctx context.Context, store Store, auth *Auth,
 		if current := m.auths[auth.ID]; current != nil {
 			if current == auth || current.StateVersion == previousVersion {
 				current.StateVersion = stateVersion
+				current.CredentialIdentityVersion = persisted.CredentialIdentityVersion
 			}
 		}
 		m.mu.Unlock()
@@ -948,6 +950,22 @@ func (m *Manager) List() []*Auth {
 	return out
 }
 
+// ListByProvider returns snapshots only for credentials from the specified provider.
+func (m *Manager) ListByProvider(provider string) []*Auth {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*Auth
+	for _, auth := range m.auths {
+		if auth != nil && auth.Provider == provider {
+			out = append(out, auth.Clone())
+		}
+	}
+	return out
+}
+
 // GetByID returns a by id.
 func (m *Manager) GetByID(id string) (*Auth, bool) {
 	if m == nil {
@@ -1079,15 +1097,7 @@ func (m *Manager) reconcileRegistryModelStatesLocked(authID string) {
 	}
 
 	for registryModel, stateModel := range models {
-		blocked, reason, _ := isAuthBlockedForModel(authForAvailability, stateModel, now)
-		legacyModel := canonicalModelKey(registryModel)
-		if !blocked && stateModel != legacyModel {
-			if legacyBlocked, legacyReason, _ := isAuthBlockedForModel(authForAvailability, legacyModel, now); legacyBlocked {
-				blocked = true
-				reason = legacyReason
-				stateModel = legacyModel
-			}
-		}
+		stateModel, blocked, reason, _ := dispatchModelBlockStatus(authForAvailability, stateModel, registryModel, now)
 		if blocked && reason == blockReasonCooldown {
 			modelRegistry.SetModelQuotaExceeded(auth.ID, registryModel)
 		} else {
@@ -1234,11 +1244,16 @@ func classifyDispatchAvailability(auth *Auth, blockedModel string, blocked bool,
 }
 
 // dispatchModelBlockStatus preserves the upstream-first check and legacy route fallback.
+// Published-route providers only check source state (including any legacy
+// unqualified source key) so rebinding an alias never inherits another source's cooldown.
 // Returning the checked model lets diagnostics identify the state that blocks dispatch.
 func dispatchModelBlockStatus(auth *Auth, resolvedModel, routeModel string, now time.Time) (string, bool, blockReason, time.Time) {
-	blockedModel := resolvedModel
+	blockedModel := publishedModelStateKey(auth, resolvedModel)
 	blocked, reason, next := isAuthBlockedForModel(auth, blockedModel, now)
-	if !blocked && resolvedModel != canonicalModelKey(routeModel) {
+	if blocked || isPublishedSourceModelKey(auth, resolvedModel) {
+		return blockedModel, blocked, reason, next
+	}
+	if resolvedModel != canonicalModelKey(routeModel) {
 		blockedModel = routeModel
 		blocked, reason, next = isAuthBlockedForModel(auth, blockedModel, now)
 	}
@@ -1325,7 +1340,28 @@ func (m *Manager) useSchedulerFastPath() bool {
 }
 
 // Dispatch processes dispatch.
-func (m *Manager) Dispatch(ctx context.Context, providers []string, requestedModel string, opts Options) (*DispatchDecision, error) {
+func (m *Manager) Dispatch(ctx context.Context, providers []string, requestedModel string, opts Options) (decision *DispatchDecision, err error) {
+	var quotaError error
+	defer func() {
+		if quotaError != nil && quotaDispatchUnavailable(err) {
+			err = quotaError
+		}
+	}()
+	// Direct core callers need the same speculative selection lifecycle as Home.
+	if opts.SessionAffinity == nil {
+		opts.SessionAffinity = &SessionAffinitySelection{}
+		defer func() {
+			if err == nil && decision != nil && opts.SessionAffinity.Commit != nil {
+				swapped, errSwap := opts.SessionAffinity.Store.CompareAndSwapSessionBinding(ctx, *opts.SessionAffinity.Commit)
+				if errSwap != nil {
+					decision, err = nil, errSwap
+				} else if !swapped {
+					decision, err = nil, ErrSessionAffinityConflict
+				}
+			}
+			opts.SessionAffinity.Finish(err == nil && decision != nil)
+		}()
+	}
 	selectionReturned := false
 	defer func() {
 		if !selectionReturned {
@@ -1431,6 +1467,15 @@ func (m *Manager) Dispatch(ctx context.Context, providers []string, requestedMod
 			if upstream == "" {
 				upstream = routeModel
 			}
+			if errQuota := m.checkDispatchQuota(ctx, fullAuth.ID, upstream); errQuota != nil {
+				if errQuota.Code != "quota_exhausted" {
+					return nil, errQuota
+				}
+				quotaError = errQuota
+				opts.SessionAffinity.Reset()
+				continue
+			}
+			selectionReturned = true
 			return &DispatchDecision{
 				Auth:          fullAuth.Clone(),
 				Provider:      fullProviderKey,
@@ -1670,6 +1715,14 @@ func (m *Manager) Dispatch(ctx context.Context, providers []string, requestedMod
 		upstream := strings.TrimSpace(fullCandidate.upstreamModel)
 		if upstream == "" {
 			upstream = routeModel
+		}
+		if errQuota := m.checkDispatchQuota(ctx, fullAuth.ID, upstream); errQuota != nil {
+			if errQuota.Code != "quota_exhausted" {
+				return nil, errQuota
+			}
+			quotaError = errQuota
+			opts.SessionAffinity.Reset()
+			continue
 		}
 		selectionReturned = true
 		selectionID, _ := opts.Metadata["selection_id"].(string)
@@ -2189,7 +2242,7 @@ func unsupportedRefreshDiagnostic(auth *Auth) string {
 	}
 	reason := "no_refresh_handler"
 	switch provider {
-	case "codex", "claude", "kimi", "kimi-ai", "antigravity", "xai":
+	case "codex", "claude", "kimi", "kimi-ai", "antigravity", "xai", "copilot":
 		if auth == nil || strings.TrimSpace(metaStringValue(auth.Metadata, "refresh_token")) == "" {
 			reason = "missing_refresh_token"
 		}
@@ -2391,7 +2444,7 @@ func authSupportsBuiltInRefresh(auth *Auth) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
-	case "codex", "claude", "kimi", "kimi-ai", "antigravity", "xai":
+	case "codex", "claude", "kimi", "kimi-ai", "antigravity", "xai", "copilot":
 		return metaStringValue(auth.Metadata, "refresh_token") != ""
 	case "meta":
 		return extractMetaDCAToken(auth) != ""
@@ -2852,7 +2905,7 @@ func (m *Manager) RefreshNowObserved(ctx context.Context, authIndex, observedAcc
 	refreshAttempted := handledPluginRefresh
 	if !handledPluginRefresh {
 		refreshAttempted = authSupportsBuiltInRefresh(target)
-		updated, errRefresh = refreshCredential(refreshCtx, cfg, target.Clone(), m.roundTripperFor(target))
+		updated, errRefresh = refreshCredential(refreshCtx, cfg, target.Clone(), m.AuthRoundTripper(target))
 	}
 	cancelRefresh()
 	now = time.Now().UTC()
@@ -2969,7 +3022,7 @@ func (m *Manager) RefreshAuthCredential(ctx context.Context, target *Auth) (*Aut
 	refreshAttempted := handledPluginRefresh
 	if !handledPluginRefresh {
 		refreshAttempted = authSupportsBuiltInRefresh(target)
-		updated, errRefresh = refreshCredential(refreshCtx, cfg, target.Clone(), m.roundTripperFor(target))
+		updated, errRefresh = refreshCredential(refreshCtx, cfg, target.Clone(), m.AuthRoundTripper(target))
 	}
 	cancelRefresh()
 	now := time.Now().UTC()
