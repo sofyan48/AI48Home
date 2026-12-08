@@ -11,17 +11,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPIHome/internal/quota"
 )
 
-type CodexResetCreditConsumer interface {
-	ConsumeCodexResetCredit(context.Context, string, string) (string, error)
+// ResetCreditConsumer redeems one provider reset credit (Codex or Claude) per idempotency key.
+type ResetCreditConsumer interface {
+	ConsumeResetCredit(context.Context, string, string) (string, error)
 }
 
-func (h *Handler) SetCodexResetCreditConsumer(consumer CodexResetCreditConsumer) {
+func (h *Handler) SetResetCreditConsumer(consumer ResetCreditConsumer) {
 	if h != nil {
 		h.resetCreditConsumer = consumer
 	}
 }
 
-func (h *Handler) ConsumeCodexResetCredit(c *gin.Context) {
+func (h *Handler) ConsumeResetCredit(c *gin.Context) {
 	if h.resetCreditConsumer == nil {
 		respondQuotaHTTPError(c, http.StatusNotFound, "RESET_CREDIT_UNSUPPORTED", "reset credit consumption is unavailable", false)
 		return
@@ -40,7 +41,7 @@ func (h *Handler) ConsumeCodexResetCredit(c *gin.Context) {
 	}
 	ctx, cancel := h.requestContext(c)
 	defer cancel()
-	outcome, errConsume := h.resetCreditConsumer.ConsumeCodexResetCredit(ctx, credentialID, strings.TrimSpace(body.IdempotencyKey))
+	outcome, errConsume := h.resetCreditConsumer.ConsumeResetCredit(ctx, credentialID, strings.TrimSpace(body.IdempotencyKey))
 	if errConsume != nil {
 		var known *quota.ResetCreditError
 		if errors.As(errConsume, &known) {

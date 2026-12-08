@@ -265,9 +265,9 @@ func (m *Manager) applyResultTransition(auth *Auth, result Result, resultModel s
 	refreshRuntimeBlocked := auth.RuntimeRefreshBlocked
 
 	if result.Success {
+		// Request accounting precedes availability transitions. A late success must
+		// not clear TOS metadata or undo operator or terminal disablement.
 		if auth.Disabled || auth.Status == StatusDisabled {
-			// A disabled credential stays disabled until explicitly re-enabled;
-			// a late in-flight success must not clear TOS metadata or revive it.
 			auth.Unavailable = true
 			return transition
 		}
@@ -724,7 +724,13 @@ func (m *Manager) adoptPersistedResultState(result Result, resultModel string, p
 	} else if local.ModelStates != nil {
 		delete(local.ModelStates, resultModel)
 	}
-	updateAggregatedAvailability(local, now)
+	if persisted.Disabled || persisted.Status == StatusDisabled {
+		local.Status = persisted.Status
+		local.Unavailable = true
+		local.NextRetryAfter = persisted.NextRetryAfter
+	} else {
+		updateAggregatedAvailability(local, now)
+	}
 	persistedRefreshBlocked := RefreshBlocksDispatch(persisted)
 	local.RuntimeRefreshBlocked = persistedRefreshBlocked
 	if localRefreshBlocked && !persistedRefreshBlocked {
@@ -756,7 +762,7 @@ func (m *Manager) adoptPersistedResultState(result Result, resultModel string, p
 	// The persisted copy can report a clean active state even though this
 	// node still tracks a model error that was never persisted (for example a
 	// transient 5xx). Keep the local error view in that case.
-	if persisted.Status != StatusActive || !hasModelError(local, now) {
+	if persisted.Disabled || persisted.Status != StatusActive || !hasModelError(local, now) {
 		local.Status = persisted.Status
 		local.StatusMessage = persisted.StatusMessage
 		local.LastError = cloneError(persisted.LastError)
@@ -863,6 +869,10 @@ func resetModelState(state *ModelState, now time.Time) {
 func updateAggregatedAvailability(auth *Auth, now time.Time) {
 	// Keep validation before state changes so failures leave existing data intact.
 	if auth == nil {
+		return
+	}
+	if auth.Disabled || auth.Status == StatusDisabled {
+		auth.Unavailable = true
 		return
 	}
 	if len(auth.ModelStates) == 0 {

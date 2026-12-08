@@ -110,22 +110,28 @@ func selectCodexResetCredit(payload any, now time.Time) string {
 	return selected
 }
 
-func (c *Collector) resetCreditRequest(ctx context.Context, authToken string, accountID string, authProxyClient *http.Client, method, target string, body []byte) (any, int, error) {
+func codexResetCreditHeaders(authToken, accountID string) http.Header {
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+authToken)
+	headers.Set("Accept", "application/json")
+	headers.Set("Content-Type", "application/json")
+	headers.Set("User-Agent", codexUserAgent)
+	headers.Set("originator", "codex_cli_rs")
+	headers.Set("Version", "0.76.0")
+	if accountID != "" {
+		headers.Set("Chatgpt-Account-Id", accountID)
+	}
+	return headers
+}
+
+func (c *Collector) resetCreditRequest(ctx context.Context, authProxyClient *http.Client, method, target string, body []byte, headers http.Header) (any, int, error) {
 	requestCtx, cancel := context.WithTimeout(ctx, c.options.ProbeTimeout)
 	defer cancel()
 	req, errRequest := http.NewRequestWithContext(requestCtx, method, target, bytes.NewReader(body))
 	if errRequest != nil {
 		return nil, 0, resetCreditError(http.StatusBadGateway, "upstream_unavailable")
 	}
-	req.Header.Set("Authorization", "Bearer "+authToken)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", codexUserAgent)
-	req.Header.Set("originator", "codex_cli_rs")
-	req.Header.Set("Version", "0.76.0")
-	if accountID != "" {
-		req.Header.Set("Chatgpt-Account-Id", accountID)
-	}
+	req.Header = headers.Clone()
 	resp, errDo := authProxyClient.Do(req)
 	if errDo != nil {
 		return nil, 0, resetCreditError(http.StatusBadGateway, "upstream_unavailable")
@@ -144,6 +150,28 @@ func (c *Collector) resetCreditRequest(ctx context.Context, authToken string, ac
 		return nil, resp.StatusCode, resetCreditError(http.StatusBadGateway, "unknown_reset_credit_response")
 	}
 	return payload, resp.StatusCode, nil
+}
+
+// ConsumeResetCredit routes a reset-credit redemption to the credential's provider.
+func (c *Collector) ConsumeResetCredit(ctx context.Context, credentialID, requestKey string) (string, error) {
+	if c == nil || c.repo == nil {
+		return "", resetCreditError(http.StatusNotFound, "reset_credit_unsupported")
+	}
+	auth, _, errGet := c.repo.GetAuth(ctx, credentialID)
+	if errGet != nil {
+		if errors.Is(errGet, gorm.ErrRecordNotFound) {
+			return "", resetCreditError(http.StatusNotFound, "quota_credential_not_found")
+		}
+		return "", resetCreditError(http.StatusInternalServerError, "credential_load_failed")
+	}
+	switch normalizedQuotaProvider(auth.Provider) {
+	case "claude":
+		return c.ConsumeClaudeResetCredit(ctx, credentialID, requestKey)
+	case "codex":
+		return c.ConsumeCodexResetCredit(ctx, credentialID, requestKey)
+	default:
+		return "", resetCreditError(http.StatusBadRequest, "reset_credit_unsupported_provider")
+	}
 }
 
 // ConsumeCodexResetCredit reads a live credit and makes at most one POST per
@@ -181,7 +209,8 @@ func (c *Collector) ConsumeCodexResetCredit(ctx context.Context, credentialID, r
 	clientCopy := *client
 	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	accountID := quotaMetadataString(auth.Metadata, "account_id", "accountId", "chatgpt_account_id", "chatgptAccountId")
-	payload, status, errList := c.resetCreditRequest(ctx, token, accountID, &clientCopy, http.MethodGet, c.options.CodexResetCreditsURL, nil)
+	headers := codexResetCreditHeaders(token, accountID)
+	payload, status, errList := c.resetCreditRequest(ctx, &clientCopy, http.MethodGet, c.options.CodexResetCreditsURL, nil, headers)
 	if errList != nil {
 		return "", errList
 	}
@@ -208,7 +237,7 @@ func (c *Collector) ConsumeCodexResetCredit(ctx context.Context, credentialID, r
 	}
 	encoded, _ := json.Marshal(map[string]string{"redeem_request_id": requestKey, "credit_id": creditID})
 	// The POST target is fixed; never derive it from a caller-supplied URL.
-	payload, status, errConsume := c.resetCreditRequest(ctx, token, accountID, &clientCopy, http.MethodPost, c.options.CodexResetCreditsURL+"/consume", encoded)
+	payload, status, errConsume := c.resetCreditRequest(ctx, &clientCopy, http.MethodPost, c.options.CodexResetCreditsURL+"/consume", encoded, headers)
 	if errConsume != nil {
 		return "", errConsume
 	}

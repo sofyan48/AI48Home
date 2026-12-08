@@ -17,7 +17,7 @@ type fakeResetConsumer struct {
 	err     error
 }
 
-func (f *fakeResetConsumer) ConsumeCodexResetCredit(_ context.Context, id, key string) (string, error) {
+func (f *fakeResetConsumer) ConsumeResetCredit(_ context.Context, id, key string) (string, error) {
 	f.id, f.key = id, key
 	return "reset", f.err
 }
@@ -27,7 +27,7 @@ func TestConsumeCodexResetCreditManagementContract(t *testing.T) {
 	consumer := &fakeResetConsumer{}
 	handler := &Handler{resetCreditConsumer: consumer}
 	engine := gin.New()
-	engine.POST("/quota/credentials/:credential_id/reset-credits/consume", handler.ConsumeCodexResetCredit)
+	engine.POST("/quota/credentials/:credential_id/reset-credits/consume", handler.ConsumeResetCredit)
 	path := "/quota/credentials/auth-1/reset-credits/consume"
 	for _, input := range []string{`{}`, `{"idempotency_key":" "}`, `{"idempotency_key":12}`} {
 		response := httptest.NewRecorder()

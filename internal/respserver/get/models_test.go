@@ -42,7 +42,8 @@ func TestBuildModelsJSONClaudeToolSearchCapability(t *testing.T) {
 		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
 	}
 	register("ts-official", "claude", map[string]string{"api_key": "a"},
-		shared, &registry.ModelInfo{ID: "m-mixed"}, &registry.ModelInfo{ID: "claude-opus-4-1-20250805"})
+		shared, &registry.ModelInfo{ID: "m-mixed"}, // Pin a future retirement so the legacy model stays listed regardless of today's date.
+		&registry.ModelInfo{ID: "claude-opus-4-1-20250805", RetirementDate: "2999-01-01"})
 	register("ts-gateway", "claude", map[string]string{"api_key": "b", "base_url": "https://gateway.example.com"},
 		&registry.ModelInfo{ID: "m-mixed"})
 	register("ts-forced", "claude", map[string]string{"api_key": "c", "base_url": "https://gateway.example.com", "native_tool_search": "true"},
