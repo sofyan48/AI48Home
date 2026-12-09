@@ -3078,6 +3078,11 @@ func usageObservabilityRecordFromRow(row *usageObservabilityRecordRow) UsageObse
 	}
 	payload := usageObservabilityPayloadMap(row.PayloadJSON)
 	cacheReadTokens := normalizedUsageCacheReadTokens(row.Provider, row.ExecutorType, row.CachedTokens, row.CacheReadTokens, row.CacheReadTokensPresent)
+	source := strings.TrimSpace(row.Source)
+	// CPA may report the caller's API key as the source when the upstream account is unknown.
+	if source != "" && source == strings.TrimSpace(row.RawAPIKey) {
+		source = maskBillingAPIKey(source)
+	}
 	record := UsageObservabilityRecord{
 		ID:                 strconv.FormatUint(uint64(row.UsageID), 10),
 		UsageID:            row.UsageID,
@@ -3092,7 +3097,7 @@ func usageObservabilityRecordFromRow(row *usageObservabilityRecordRow) UsageObse
 		Failed:             row.Failed,
 		StatusCode:         usageObservabilityEffectiveStatusCode(row),
 		UpstreamStatusCode: firstNonZeroInt(row.UpstreamStatusCode, int(firstIntFromPayload(payload, "upstream_status_code", "upstream.status_code", "response.status_code"))),
-		Source:             strings.TrimSpace(row.Source),
+		Source:             source,
 		Provider:           strings.TrimSpace(row.Provider),
 		Model:              strings.TrimSpace(row.Model),
 		OriginalModel:      firstNonEmptyUsageObservabilityString(row.Alias, row.Model),

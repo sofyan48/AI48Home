@@ -3,11 +3,11 @@ package home
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,7 +166,11 @@ func TestAntigravityDynamicModelFetchIntersectionAndPersistence(t *testing.T) {
 
 	// The hub version follows the CPA SDK default, floored at the fallback version.
 	wantDefaultUA := defaultAntigravityModelUserAgent("")
-	if !strings.HasPrefix(wantDefaultUA, "antigravity/hub/") || compareAntigravitySemver(extractAntigravityVersion(wantDefaultUA), antigravityHubFallbackVersion) < 0 {
+	var major, minor, patch, floorMajor, floorMinor, floorPatch int
+	parsed, errParse := fmt.Sscanf(wantDefaultUA, "antigravity/hub/%d.%d.%d", &major, &minor, &patch)
+	floorParsed, errFloor := fmt.Sscanf(antigravityHubFallbackVersion, "%d.%d.%d", &floorMajor, &floorMinor, &floorPatch)
+	belowFloor := major < floorMajor || major == floorMajor && (minor < floorMinor || minor == floorMinor && patch < floorPatch)
+	if errParse != nil || parsed != 3 || errFloor != nil || floorParsed != 3 || belowFloor {
 		t.Fatalf("default User-Agent = %q, want antigravity/hub/ >= %s", wantDefaultUA, antigravityHubFallbackVersion)
 	}
 
@@ -201,15 +205,15 @@ func TestAntigravityDynamicModelFetchIntersectionAndPersistence(t *testing.T) {
 
 	const authID = "ag-dynamic-auth-1"
 	fullAuth := &coreauth.Auth{
-		ID:       authID,
-		Index:    authID,
-		Provider: "antigravity",
-		Status:   coreauth.StatusActive,
+		ID:         authID,
+		Index:      authID,
+		Provider:   "antigravity",
+		Status:     coreauth.StatusActive,
+		Attributes: map[string]string{"base_url": srv.URL},
 		Metadata: map[string]any{
 			"type":         "antigravity",
 			"access_token": "tok-live-123",
 			"project_id":   "proj-abc",
-			"base_url":     srv.URL,
 		},
 	}
 	minAuth := &coreauth.Auth{
@@ -218,9 +222,8 @@ func TestAntigravityDynamicModelFetchIntersectionAndPersistence(t *testing.T) {
 		Provider:          "antigravity",
 		Status:            coreauth.StatusActive,
 		RuntimeProjection: true,
-		Metadata: map[string]any{
+		Attributes:        map[string]string{"base_url": srv.URL}, Metadata: map[string]any{
 			"project_id": "proj-abc",
-			"base_url":   srv.URL,
 		},
 	}
 	adapter := &fakeAntigravityClusterAdapter{
@@ -324,15 +327,15 @@ func TestAntigravityAuthoritativeEmptyAndTransientFailureRetention(t *testing.T)
 
 	const authID = "ag-empty-or-fail-auth"
 	auth := &coreauth.Auth{
-		ID:       authID,
-		Index:    authID,
-		Provider: "antigravity",
-		Status:   coreauth.StatusActive,
+		ID:         authID,
+		Index:      authID,
+		Provider:   "antigravity",
+		Status:     coreauth.StatusActive,
+		Attributes: map[string]string{"base_url": srv.URL},
 		Metadata: map[string]any{
 			"type":         "antigravity",
 			"access_token": "tok-state",
 			"project_id":   "proj-state",
-			"base_url":     srv.URL,
 		},
 	}
 

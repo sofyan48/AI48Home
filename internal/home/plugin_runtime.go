@@ -473,7 +473,7 @@ func pluginModelsToHomeModels(models []sdkpluginhost.ModelInfo) []*ModelInfo {
 }
 
 func pluginModelToHomeModel(model sdkpluginhost.ModelInfo) *ModelInfo {
-	return &ModelInfo{
+	info := &ModelInfo{
 		ID:                         model.ID,
 		Object:                     model.Object,
 		Created:                    model.Created,
@@ -494,6 +494,11 @@ func pluginModelToHomeModel(model sdkpluginhost.ModelInfo) *ModelInfo {
 		Thinking:                   pluginThinkingToHomeThinking(model.Thinking),
 		UserDefined:                model.UserDefined,
 	}
+	// The released SDK can predate plugin Decisions declarations.
+	if declared, ok := any(model).(interface{ GetSupportsDecisions() bool }); ok {
+		info.SupportsDecisions = declared.GetSupportsDecisions()
+	}
+	return info
 }
 
 func pluginThinkingToHomeThinking(thinking *sdkpluginhost.ThinkingSupport) *registry.ThinkingSupport {
@@ -505,6 +510,7 @@ func pluginThinkingToHomeThinking(thinking *sdkpluginhost.ThinkingSupport) *regi
 		Max:            thinking.Max,
 		ZeroAllowed:    thinking.ZeroAllowed,
 		DynamicAllowed: thinking.DynamicAllowed,
+		DisableType:    thinking.DisableType,
 		Levels:         cloneStringSlice(thinking.Levels),
 	}
 }
