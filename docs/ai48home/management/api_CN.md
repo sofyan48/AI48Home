@@ -502,6 +502,22 @@ Home 在数据库和下发配置中保留兼容的
 
 订阅仅在 Home 成功持久化存活状态后续期心跳期限。临时数据库超时会跳过 PONG，不立即隔离订阅；但如果在该 membership 的 `cpa-heartbeat-timeout` 内始终未能成功持久化，Home 会独立计时并隔离该精确 lifetime。期限由 lifetime 持有：订阅断线或退订不能取消期限，且期限在客户端数量同步或初始消息发送之前注册。即使数据库不可用，到期也会取消关联命令连接和本地任务。配置/集群消息和 RTT 回显均不能延长期限；明确的 membership 失效或 Home fencing 仍立即触发隔离。此 Home 侧保护兼容现有 CPA 客户端；更新后的 CPA 客户端同样仅允许有效心跳 PONG 续期接收期限。
 
+### 协商心跳与主节点兼容性
+
+Home 在下发配置中声明 `home-heartbeat-protocol: 1`。支持此协议的 worker 在配置订阅参数末尾追加 `home-heartbeat/1`，并发送 `PING home-heartbeat/1`。Home 先持久化 membership 心跳，再以 PONG 回显该载荷；其他消息不能续期协商后的期限。未选择此协议的客户端（包括当前 AI48Proxy）继续使用 Home 驱动的旧心跳，保持兼容，但不能获得协商协议的静默客户端断线检测。
+
+拓扑主节点必须持有有效租约，并匹配仍活跃的精确 Home 进程身份。follower 不能续期其他 Home 的租约；没有有效租约时，首先取得选举锁的合格进程成为 master，不按启动顺序选择。降级使排队的选举和本地凭证刷新失效。PostgreSQL 选举和 lifecycle 等待有独立超时，不阻塞心跳循环。
+
+新增只读字段，既有字段保留：
+
+| 接口 / 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `/nodes`: `nodes[].last_heartbeat_at` | string | 最后持久化的 membership 心跳，不同于派生快照的 `last_seen_at`；旧连接可能由 Home 主动续期。 |
+| `/topology`: `cpas[].last_heartbeat_at` | string/null | 活跃 membership 心跳；draining 快照返回 null。 |
+| `/topology`: `homes[].lease_until`、`master.lease_until` | string | 租约到期时间，仅当前有效 master 返回。 |
+
+没有活跃进程持有有效租约时，`summary.missing_master` 为 true，即使仍有健康 Home。`homes[].reported_master` 只是数据库标志，可能超过租约有效期；`homes[].is_master` 和 `master` 必须通过租约校验。
+
 ## 节点、版本和证书
 
 ### GET `/nodes`

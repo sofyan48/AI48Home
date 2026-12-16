@@ -489,6 +489,22 @@ All durations must be positive. Home also requires `node.heartbeat-timeout + rec
 
 A subscription renews its heartbeat deadline only after Home successfully persists its liveness. A transient database timeout withholds PONG without immediately fencing the subscription, but Home independently fences the exact lifetime once its membership `cpa-heartbeat-timeout` elapses without successful persistence. The deadline belongs to the lifetime: subscription disconnect or unsubscribe cannot cancel it, and it is registered before client-count synchronization or initial delivery. Expiry also cancels associated command connections and local tasks, even while the database is unavailable. Configuration/cluster messages and RTT echoes do not extend this deadline. Explicit membership invalidation or Home fencing still causes immediate fencing. This Home-side protection also applies to existing CPA clients; updated CPA clients likewise renew their receive deadline only on valid heartbeat PONGs.
 
+### Negotiated heartbeat and leadership compatibility
+
+Home advertises `home-heartbeat-protocol: 1` in downstream configuration. A compatible worker appends `home-heartbeat/1` to its config subscription and sends `PING home-heartbeat/1`. Home persists membership liveness before echoing that payload in PONG; unrelated traffic cannot renew the negotiated deadline. Workers that do not opt in, including current AI48Proxy workers, retain the legacy Home-driven heartbeat. This preserves compatibility but does not provide negotiated silent-client detection for legacy workers.
+
+Topology leadership requires a valid lease and the exact active Home process identity. A follower cannot renew another Home's lease. When no valid lease exists, the first eligible process acquiring the election lock claims it; startup order does not select the master. Demotion invalidates queued elections and queued local credential refreshes. PostgreSQL election/lifecycle waits are bounded independently of the heartbeat loop.
+
+Additional read-only response fields (existing fields remain unchanged):
+
+| Endpoint / field | Type | Meaning |
+| --- | --- | --- |
+| `/nodes`: `nodes[].last_heartbeat_at` | string | Last persisted membership heartbeat, distinct from derived snapshot `last_seen_at`. Legacy Home-driven heartbeats can advance it without worker traffic. |
+| `/topology`: `cpas[].last_heartbeat_at` | string/null | Active membership heartbeat, or null for a draining snapshot. |
+| `/topology`: `homes[].lease_until`, `master.lease_until` | string | Lease expiry; present only on the current valid master. |
+
+`summary.missing_master` is true when no active process holds a valid lease, even if other Homes are healthy. `homes[].reported_master` is only the stored flag and can outlive its lease; `homes[].is_master` and `master` require lease validation.
+
 ## Nodes, Version, and Certificates
 
 ### GET `/nodes`
