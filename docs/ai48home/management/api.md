@@ -489,6 +489,22 @@ All durations must be positive. Home also requires `node.heartbeat-timeout + rec
 
 A subscription renews its heartbeat deadline only after Home successfully persists its liveness. A transient database timeout withholds PONG without immediately fencing the subscription, but Home independently fences the exact lifetime once its membership `cpa-heartbeat-timeout` elapses without successful persistence. The deadline belongs to the lifetime: subscription disconnect or unsubscribe cannot cancel it, and it is registered before client-count synchronization or initial delivery. Expiry also cancels associated command connections and local tasks, even while the database is unavailable. Configuration/cluster messages and RTT echoes do not extend this deadline. Explicit membership invalidation or Home fencing still causes immediate fencing. This Home-side protection also applies to existing CPA clients; updated CPA clients likewise renew their receive deadline only on valid heartbeat PONGs.
 
+### Negotiated heartbeat and leadership compatibility
+
+Home advertises `home-heartbeat-protocol: 1` in downstream configuration. A compatible worker appends `home-heartbeat/1` to its config subscription and sends `PING home-heartbeat/1`. Home persists membership liveness before echoing that payload in PONG; unrelated traffic cannot renew the negotiated deadline. Workers that do not opt in, including current AI48Proxy workers, retain the legacy Home-driven heartbeat. This preserves compatibility but does not provide negotiated silent-client detection for legacy workers.
+
+Topology leadership requires a valid lease and the exact active Home process identity. A follower cannot renew another Home's lease. When no valid lease exists, the first eligible process acquiring the election lock claims it; startup order does not select the master. Demotion invalidates queued elections and queued local credential refreshes. PostgreSQL election/lifecycle waits are bounded independently of the heartbeat loop.
+
+Additional read-only response fields (existing fields remain unchanged):
+
+| Endpoint / field | Type | Meaning |
+| --- | --- | --- |
+| `/nodes`: `nodes[].last_heartbeat_at` | string | Last persisted membership heartbeat, distinct from derived snapshot `last_seen_at`. Legacy Home-driven heartbeats can advance it without worker traffic. |
+| `/topology`: `cpas[].last_heartbeat_at` | string/null | Active membership heartbeat, or null for a draining snapshot. |
+| `/topology`: `homes[].lease_until`, `master.lease_until` | string | Lease expiry; present only on the current valid master. |
+
+`summary.missing_master` is true when no active process holds a valid lease, even if other Homes are healthy. `homes[].reported_master` is only the stored flag and can outlive its lease; `homes[].is_master` and `master` require lease validation.
+
 ## Nodes, Version, and Certificates
 
 ### GET `/nodes`
@@ -2355,15 +2371,15 @@ Example `PUT /config/api-keys/openai-compatibility` body:
 | --- | --- | --- |
 | `name`, `alias` | All families | Upstream identifier and client-facing alias. |
 | `display-name`, `force-mapping` | All families | Catalog display label; optional response model rewriting to the mapped upstream name. |
-| `thinking` | All families | Explicit thinking capability: `min`, `max`, `zero-allowed`, `dynamic-allowed`, `levels`. Config-tree JSON uses these YAML-style hyphenated names; operational model JSON uses `zero_allowed` / `dynamic_allowed`. |
-| `max-context-length` | All except Vertex | Positive configured context limit, published as model `context_length`. |
+| `thinking` | All families | Explicit thinking capability: `min`, `max`, `zero-allowed`, `dynamic-allowed`, `levels`, `modes`. Config-tree JSON uses these YAML-style hyphenated names; operational model JSON uses `zero_allowed` / `dynamic_allowed`. |
+| `max-context-length` | All families | Positive configured context limit, published as model `context_length`. |
 | `is-compat` | All except Vertex | Executor compatibility option for retaining thinking blocks with empty signatures; not a model-catalog response field. |
 | `support-configuration-update` | Codex | Enables Responses `configuration_update` for this configured model; defaults to `false`. |
 | `image` | OpenAI compatibility | Marks an image model, published with type `openai-image`. |
 | `input-modalities`, `output-modalities` | OpenAI compatibility | Explicit modality lists exposed by the model catalog. |
 | `use-max-completion-tokens` | OpenAI compatibility | Selects the `max_completion_tokens` upstream parameter. |
 
-Thinking levels are trimmed, lowercased, and deduplicated. `none` enables zero-budget support and `auto` enables dynamic-budget support. Explicit `thinking` and positive context limits survive credential persistence and appear in model/dispatch metadata. OpenAI-compatible non-image models retain the default `low`, `medium`, `high` levels when thinking is omitted; image models do not receive that default.
+Thinking levels and modes are independently trimmed, lowercased, and deduplicated. In levels, `none` enables zero-budget support and `auto` enables dynamic-budget support. Modes such as `ultra` and `persistent` are client work modes, not ranked effort levels. Explicit `thinking` and positive context limits survive credential persistence and appear in model/dispatch metadata. OpenAI-compatible non-image models retain the default `low`, `medium`, `high` levels when thinking is omitted; image models do not receive that default. Mode metadata is not proof of executor support: AI48Proxy validates its own supported request features.
 
 Request-scoped rules use the exact field spelling `match-regexr`:
 
@@ -3966,7 +3982,7 @@ Available model metadata reflects configured `display-name`, positive `max-conte
 
 ### GET `/routing/model-definitions/:channel`
 
-Returns static model metadata for one channel.
+Returns static model metadata for one channel. For `antigravity` and channels with active OAuth plugin discovery, pre-exclusion discovered candidates are combined with static/plugin-declared entries while preserving static metadata. Retired-model filtering remains enforced. AI48Proxy still does not support plugin-only executors.
 Returned model entries include the same authoritative `providers` field described above.
 
 Supported channels:
