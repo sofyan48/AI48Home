@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	sdk "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPIHome/internal/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/home"
 	"github.com/router-for-me/CLIProxyAPIHome/internal/node"
@@ -868,7 +869,18 @@ func modelMetadataFromAuth(auth *coreauth.Auth) map[string]any {
 			granted, _ := value.(bool)
 			metadata["aicode_scope_granted"] = granted
 		}
-		for _, key := range []string{"project_id", "projectId", "project", "base_url", "user_agent", "auth_mode", "authMode"} {
+		// Use the pinned SDK's routing rules without upgrading the fork's credential architecture.
+		credential := &sdk.Auth{Provider: auth.Provider, Attributes: auth.Attributes, Metadata: auth.Metadata}
+		if project := sdk.ResolveAntigravityAICodeQuotaProject(credential); project != "" {
+			metadata["quota_project"] = project
+		}
+		// Preserve raw project fields: trimming controls could turn invalid input into a valid fallback.
+		for _, key := range []string{"project_id", "projectId", "project"} {
+			if s, ok := auth.Metadata[key].(string); ok && s != "" {
+				metadata[key] = s
+			}
+		}
+		for _, key := range []string{"base_url", "user_agent", "auth_mode", "authMode"} {
 			if s, ok := auth.Metadata[key].(string); ok && strings.TrimSpace(s) != "" {
 				metadata[key] = strings.TrimSpace(s)
 			}
