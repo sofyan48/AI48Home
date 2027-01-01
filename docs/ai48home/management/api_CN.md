@@ -2029,6 +2029,8 @@ OpenRouter 时段定价表达式的每个分支均保留图片/音频、思考�
 
 当前 preview target 只描述通配符 base 规则（`service_tier: "*"`、`min_input_tokens: 0`）；其他 target scope 会被拒绝，不会被静默改写。已匹配行会包含官方价格、倍率后的最终价格、精确的 `write_rule`、带 `revision` 的完整可选 `existing_rule` 快照，以及机器可读的原因。models.dev 上下文分段会生成不同包含式下界的通配符行；`row_multipliers` 按返回的精确 row key 生效，包含 context-band 行。cache-read 和 cache-write 价格从固定的 catalog snapshot 导入。当 cost 对象包含 input 价格但省略 `cache_read` 或 `cache_write` 时，Home 分别按 `input * 0.1` 或 `input * 1.25` 派生缺失价格；显式值（包括零）保持不变。出现不支持的价格维度、格式错误或无效的价格/分段、重复分段，或 tier 缺少 base 已配置价格维度时，整个 target 都不可应用；服务端不会导入可能低估计费的子集。
 
+`policy.include_cache_prices` 为可选字段：省略、null 或 `true` 保持现有缓存价格导入行为。`false` 清零最终 cache-read/cache-write 价格并移除可选缓存写入时长价格，同时保留官方目录证据及其他倍率后价格。表达式定价行进入人工审核（`cache_exclusion_with_expression`），避免暗中保留缓存收费。排除后仍执行零价格保护。Apply 使用不可变预览，不重新计算策略；现有客户端无需修改请求。
+
 `policy.overwrite_mode` 可为 `missing`、`sync` 或 `all`。`missing` 只创建缺失规则，`sync` 可更新已有 `source=sync` 规则，`all` 还可覆盖 manual/default 规则。`overwrite` 行在 apply 时必须确认。
 
 ### POST `/billing/model-prices/import/apply`
